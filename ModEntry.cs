@@ -176,12 +176,14 @@ public sealed class ModEntry : Mod
         }
     }
 
+    // Signature disesuaikan dengan callback output mesin Stardew Valley.
     public static Item GetHeavyBatchOutput(
         SObject machine,
         Item inputItem,
         bool probe,
         MachineItemOutput outputData,
-        out int? overrideMinutesUntilReady
+        Farmer player,
+        ref int? overrideMinutesUntilReady
     )
     {
         overrideMinutesUntilReady = null;
