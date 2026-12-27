@@ -1,6 +1,6 @@
 using StardewModdingAPI;
 
-namespace HeavyBatchFurnace;
+namespace HeavyBatchProduction;
 
 public interface IGenericModConfigMenuApi
 {
