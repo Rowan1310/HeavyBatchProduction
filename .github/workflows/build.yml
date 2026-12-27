@@ -1,13 +1,15 @@
-name: Build SMAPI Mod
+
+name: Build Heavy Batch Production
 
 on:
   push:
-    branches: [ "**" ]
+    branches: ["**"]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,16 +20,16 @@ jobs:
           dotnet-version: "9.0.x"
 
       - name: Restore & Build Release
-        run: dotnet build -c Release
+        run: dotnet build HeavyBatchProduction.csproj -c Release
 
       - name: Package Mod Folder
         run: |
-          mkdir -p dist/HeavyBatchFurnace
-          cp -r bin/Release/net9.0/* dist/HeavyBatchFurnace/
-          cp manifest.json dist/HeavyBatchFurnace/
+          mkdir -p dist/HeavyBatchProduction
+          cp -r bin/Release/net9.0/* dist/HeavyBatchProduction/
+          cp manifest.json dist/HeavyBatchProduction/
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HeavyBatchFurnace-release
-          path: dist/HeavyBatchFurnace
+          name: HeavyBatchProduction-release
+          path: dist/HeavyBatchProduction
