@@ -3,27 +3,33 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using HarmonyLib;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
+using StardewValley;
 using StardewValley.GameData.Machines;
+using SObject = StardewValley.Object;
 
 namespace HeavyBatchFurnace;
 
 public sealed class ModEntry : Mod
 {
-    private const string CoalId = "382";
     private const string GmcmUniqueId = "spacechase0.GenericModConfigMenu";
-
-    private const string VanillaFurnaceId = "(BC)13";
     private const string HeavyFurnaceId = "(BC)HeavyFurnace";
+    private const string HeavyFurnaceAlternateId = "HeavyFurnace";
+    private const string CoalId = "382";
+    private const int OrePerBar = 5;
+
+    private const string DynamicOutputMethod =
+        "HeavyBatchFurnace.ModEntry, HeavyBatchFurnace: GetHeavyBatchOutput";
 
     private static readonly HashSet<string> MetalOreIds = new(StringComparer.OrdinalIgnoreCase)
     {
-        "378", // Copper Ore
-        "380", // Iron Ore
-        "384", // Gold Ore
-        "386", // Iridium Ore
-        "909"  // Radioactive Ore
+        "378",
+        "380",
+        "384",
+        "386",
+        "909"
     };
 
     private ModConfig Config = null!;
@@ -34,11 +40,40 @@ public sealed class ModEntry : Mod
 
         helper.Events.Content.AssetRequested += OnAssetRequested;
         helper.Events.GameLoop.GameLaunched += OnGameLaunched;
+
+        var harmony = new Harmony(ModManifest.UniqueID);
+        var method = AccessTools.Method(
+            typeof(SObject),
+            nameof(SObject.PlaceInMachine)
+        );
+
+        if (method is null)
+        {
+            Monitor.Log(
+                "Object.PlaceInMachine tidak ditemukan. Batch dinamis tidak aktif.",
+                LogLevel.Error
+            );
+            return;
+        }
+
+        harmony.Patch(
+            method,
+            prefix: new HarmonyMethod(
+                typeof(ModEntry),
+                nameof(PlaceInMachinePrefix)
+            ),
+            finalizer: new HarmonyMethod(
+                typeof(ModEntry),
+                nameof(PlaceInMachineFinalizer)
+            )
+        );
     }
 
     private void OnGameLaunched(object? sender, GameLaunchedEventArgs e)
     {
-        var gmcm = Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>(GmcmUniqueId);
+        var gmcm = Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>(
+            GmcmUniqueId
+        );
 
         if (gmcm is null)
             return;
@@ -53,54 +88,12 @@ public sealed class ModEntry : Mod
             }
         );
 
-        // =========================================
-        // HEAVY FURNACE - PENGATURAN LAMA
-        // =========================================
-
-        gmcm.AddNumberOption(
-            mod: ModManifest,
-            getValue: () => Config.RequiredOre,
-            setValue: value => Config.RequiredOre = value,
-            name: () => "Heavy Furnace: Jumlah Ore",
-            tooltip: () => "Jumlah ore untuk satu batch Heavy Furnace.",
-            min: 1,
-            max: 999,
-            interval: 1
-        );
-
-        gmcm.AddBoolOption(
-            mod: ModManifest,
-            getValue: () => Config.RemoveCoalRequirement,
-            setValue: value => Config.RemoveCoalRequirement = value,
-            name: () => "Heavy Furnace: Hapus Coal",
-            tooltip: () => "Menghapus kebutuhan Coal Heavy Furnace."
-        );
-
-        gmcm.AddNumberOption(
-            mod: ModManifest,
-            getValue: () => Config.OutputBars,
-            setValue: value => Config.OutputBars = value,
-            name: () => "Heavy Furnace: Jumlah Bar",
-            tooltip: () => "Jumlah bar yang dihasilkan Heavy Furnace.",
-            min: 1,
-            max: 200,
-            interval: 1
-        );
-
-        gmcm.AddBoolOption(
-            mod: ModManifest,
-            getValue: () => Config.ScaleQuartzProportionally,
-            setValue: value => Config.ScaleQuartzProportionally = value,
-            name: () => "Heavy Furnace: Lindungi Resep Quartz",
-            tooltip: () => "Mempertahankan output Quartz dan Fire Quartz."
-        );
-
         gmcm.AddNumberOption(
             mod: ModManifest,
             getValue: () => (float)Config.ProcessingTimeMultiplier,
             setValue: value => Config.ProcessingTimeMultiplier = Math.Round(value, 2),
             name: () => "Heavy Furnace: Pengali Waktu",
-            tooltip: () => "0.5 = dua kali lebih cepat; 1.0 = waktu normal.",
+            tooltip: () => "0.5 = setengah waktu normal; 1.0 = waktu normal.",
             min: 0.05f,
             max: 2.0f,
             interval: 0.05f,
@@ -117,40 +110,6 @@ public sealed class ModEntry : Mod
             max: 240,
             interval: 5
         );
-
-        // =========================================
-        // VANILLA FURNACE - PENGATURAN BARU
-        // =========================================
-
-        gmcm.AddNumberOption(
-            mod: ModManifest,
-            getValue: () => Config.FurnaceRequiredOre,
-            setValue: value => Config.FurnaceRequiredOre = value,
-            name: () => "Furnace Biasa: Jumlah Ore",
-            tooltip: () => "Jumlah ore untuk satu batch tungku biasa.",
-            min: 1,
-            max: 999,
-            interval: 1
-        );
-
-        gmcm.AddNumberOption(
-            mod: ModManifest,
-            getValue: () => Config.FurnaceOutputBars,
-            setValue: value => Config.FurnaceOutputBars = value,
-            name: () => "Furnace Biasa: Jumlah Bar",
-            tooltip: () => "Jumlah bar yang dihasilkan tungku biasa.",
-            min: 1,
-            max: 200,
-            interval: 1
-        );
-
-        gmcm.AddBoolOption(
-            mod: ModManifest,
-            getValue: () => Config.FurnaceRemoveCoalRequirement,
-            setValue: value => Config.FurnaceRemoveCoalRequirement = value,
-            name: () => "Furnace Biasa: Hapus Coal",
-            tooltip: () => "Menghapus kebutuhan Coal tungku biasa."
-        );
     }
 
     private void OnAssetRequested(object? sender, AssetRequestedEventArgs e)
@@ -162,114 +121,193 @@ public sealed class ModEntry : Mod
         {
             var machines = asset.AsDictionary<string, MachineData>().Data;
 
-            // Heavy Furnace tetap menggunakan pengaturan lamanya.
             if (machines.TryGetValue(HeavyFurnaceId, out MachineData? heavyFurnace) ||
-                machines.TryGetValue("HeavyFurnace", out heavyFurnace))
+                machines.TryGetValue(HeavyFurnaceAlternateId, out heavyFurnace))
             {
                 ApplyHeavyFurnaceSettings(heavyFurnace);
-            }
-
-            // Furnace biasa memiliki pengaturan tersendiri.
-            if (machines.TryGetValue(VanillaFurnaceId, out MachineData? vanillaFurnace))
-            {
-                ApplyVanillaFurnaceSettings(vanillaFurnace);
             }
         });
     }
 
-    // =============================================
-    // HEAVY FURNACE
-    // =============================================
-
     private void ApplyHeavyFurnaceSettings(MachineData machine)
     {
-        if (Config.RemoveCoalRequirement)
-            RemoveCoalRequirement(machine);
+        // Coal dihapus hanya dari Heavy Furnace.
+        RemoveCoalRequirement(machine);
 
         if (machine.OutputRules is null)
             return;
 
-        int targetOre = Math.Max(1, Config.RequiredOre);
-        int targetOutput = Math.Max(1, Config.OutputBars);
-
-        double timeMultiplier = Math.Clamp(
+        double multiplier = Math.Clamp(
             Config.ProcessingTimeMultiplier,
             0.01,
             10.0
         );
 
-        int minMinutes = Math.Max(1, Config.MinimumProcessingMinutes);
+        int minimumMinutes = Math.Max(
+            1,
+            Config.MinimumProcessingMinutes
+        );
 
         foreach (MachineOutputRule rule in machine.OutputRules)
         {
-            UpdateAllTriggerCounts(rule, targetOre);
-
             if (rule.MinutesUntilReady > 0)
             {
-                int scaledMinutes = (int)Math.Round(
-                    rule.MinutesUntilReady * timeMultiplier
+                int scaled = (int)Math.Round(
+                    rule.MinutesUntilReady * multiplier
                 );
 
-                rule.MinutesUntilReady = Math.Max(minMinutes, scaledMinutes);
+                rule.MinutesUntilReady = Math.Max(
+                    minimumMinutes,
+                    scaled
+                );
             }
 
-            if (rule.OutputItem is null)
+            if (rule.OutputItem is null || !HasMetalOreTrigger(rule))
                 continue;
 
             foreach (MachineItemOutput output in rule.OutputItem)
             {
-                int baseMin = Math.Max(1, output.MinStack);
+                output.OutputMethod = DynamicOutputMethod;
 
-                if (Config.ScaleQuartzProportionally && baseMin < 5)
-                {
-                    output.MinStack = baseMin;
-                    output.MaxStack = Math.Max(baseMin, output.MaxStack);
-                }
-                else
-                {
-                    output.MinStack = targetOutput;
-                    output.MaxStack = targetOutput;
-                }
+                // Jangan timpa stack yang dihitung oleh OutputMethod.
+                output.MinStack = -1;
+                output.MaxStack = -1;
             }
         }
     }
 
-    // =============================================
-    // VANILLA FURNACE
-    // =============================================
-
-    private void ApplyVanillaFurnaceSettings(MachineData machine)
+    public static Item GetHeavyBatchOutput(
+        SObject machine,
+        Item inputItem,
+        bool probe,
+        MachineItemOutput outputData,
+        out int? overrideMinutesUntilReady
+    )
     {
-        if (Config.FurnaceRemoveCoalRequirement)
-            RemoveCoalRequirement(machine);
+        overrideMinutesUntilReady = null;
 
-        if (machine.OutputRules is null)
+        if (inputItem is null || outputData?.ItemId is null)
+            return null!;
+
+        int bars = inputItem.Stack / OrePerBar;
+
+        if (bars < 1)
+            return null!;
+
+        return ItemRegistry.Create(
+            outputData.ItemId,
+            bars,
+            allowNull: true
+        )!;
+    }
+
+    private static void PlaceInMachinePrefix(
+        SObject __instance,
+        MachineData machineData,
+        Item inputItem,
+        out List<TriggerCountBackup>? __state
+    )
+    {
+        __state = null;
+
+        if (!IsHeavyFurnace(__instance) ||
+            machineData?.OutputRules is null ||
+            inputItem is null)
+        {
+            return;
+        }
+
+        string inputId = NormalizeObjectId(inputItem.ItemId);
+
+        if (!MetalOreIds.Contains(inputId))
             return;
 
-        int targetOre = Math.Max(1, Config.FurnaceRequiredOre);
-        int targetOutput = Math.Max(1, Config.FurnaceOutputBars);
+        // 103 ore = 100 diproses.
+        // 6 ore = 5 diproses.
+        // 4 ore = tidak memenuhi syarat.
+        int acceptedBatch = Math.Max(
+            OrePerBar,
+            inputItem.Stack / OrePerBar * OrePerBar
+        );
 
-        foreach (MachineOutputRule rule in machine.OutputRules)
+        var backups = new List<TriggerCountBackup>();
+
+        foreach (MachineOutputRule rule in machineData.OutputRules)
         {
-            // Hanya aturan peleburan metal ore yang diubah.
-            // Quartz, Fire Quartz, dan resep lainnya dilewati.
-            if (!UpdateMetalOreTriggerCounts(rule, targetOre))
+            if (rule.Triggers is null)
                 continue;
 
-            if (rule.OutputItem is null)
-                continue;
-
-            foreach (MachineItemOutput output in rule.OutputItem)
+            foreach (MachineOutputTriggerRule trigger in rule.Triggers)
             {
-                output.MinStack = targetOutput;
-                output.MaxStack = targetOutput;
+                if (trigger is null ||
+                    !MetalOreIds.Contains(
+                        NormalizeObjectId(trigger.RequiredItemId)
+                    ))
+                {
+                    continue;
+                }
+
+                backups.Add(
+                    new TriggerCountBackup(
+                        trigger,
+                        trigger.RequiredCount
+                    )
+                );
+
+                trigger.RequiredCount = acceptedBatch;
             }
         }
+
+        if (backups.Count > 0)
+            __state = backups;
     }
 
-    // =============================================
-    // COAL REQUIREMENT
-    // =============================================
+    private static Exception? PlaceInMachineFinalizer(
+        List<TriggerCountBackup>? __state,
+        Exception? __exception
+    )
+    {
+        if (__state is not null)
+        {
+            foreach (TriggerCountBackup backup in __state)
+            {
+                backup.Trigger.RequiredCount = backup.OriginalCount;
+            }
+        }
+
+        return __exception;
+    }
+
+    private static bool HasMetalOreTrigger(MachineOutputRule rule)
+    {
+        if (rule.Triggers is null)
+            return false;
+
+        foreach (MachineOutputTriggerRule trigger in rule.Triggers)
+        {
+            if (trigger is not null &&
+                MetalOreIds.Contains(
+                    NormalizeObjectId(trigger.RequiredItemId)
+                ))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHeavyFurnace(SObject machine)
+    {
+        return machine.QualifiedItemId.Equals(
+                   HeavyFurnaceId,
+                   StringComparison.OrdinalIgnoreCase
+               ) ||
+               machine.QualifiedItemId.Equals(
+                   HeavyFurnaceAlternateId,
+                   StringComparison.OrdinalIgnoreCase
+               );
+    }
 
     private static void RemoveCoalRequirement(MachineData machine)
     {
@@ -290,94 +328,10 @@ public sealed class ModEntry : Mod
 
             string? itemId = GetStringMember(item, "ItemId");
 
-            if (string.IsNullOrWhiteSpace(itemId))
-                itemId = GetStringMember(item, "Id");
-
             if (NormalizeObjectId(itemId) == CoalId)
                 list.RemoveAt(i);
         }
     }
-
-    // =============================================
-    // HEAVY FURNACE TRIGGERS
-    // =============================================
-
-    private static void UpdateAllTriggerCounts(
-        MachineOutputRule rule,
-        int targetOre
-    )
-    {
-        object? triggers = GetMemberValue(rule, "Triggers");
-
-        if (triggers is not IEnumerable enumerable)
-            return;
-
-        foreach (object? trigger in enumerable)
-        {
-            if (trigger is null)
-                continue;
-
-            object? currentValue = GetMemberValue(
-                trigger,
-                "RequiredCount"
-            );
-
-            if (currentValue is int current && current > 1)
-            {
-                SetIntMember(
-                    trigger,
-                    "RequiredCount",
-                    targetOre
-                );
-            }
-        }
-    }
-
-    // =============================================
-    // VANILLA FURNACE TRIGGERS
-    // =============================================
-
-    private static bool UpdateMetalOreTriggerCounts(
-        MachineOutputRule rule,
-        int targetOre
-    )
-    {
-        object? triggers = GetMemberValue(rule, "Triggers");
-
-        if (triggers is not IEnumerable enumerable)
-            return false;
-
-        bool foundMetalOre = false;
-
-        foreach (object? trigger in enumerable)
-        {
-            if (trigger is null)
-                continue;
-
-            string? itemId = GetStringMember(
-                trigger,
-                "RequiredItemId"
-            );
-
-            if (!MetalOreIds.Contains(NormalizeObjectId(itemId)))
-                continue;
-
-            foundMetalOre = true;
-
-            SetIntMember(
-                trigger,
-                "RequiredCount",
-                targetOre
-            );
-        }
-
-        return foundMetalOre;
-    }
-
-    // =============================================
-    // REFLECTION HELPERS
-    // Mendukung Property maupun Field.
-    // =============================================
 
     private static object? GetMemberValue(
         object target,
@@ -410,36 +364,6 @@ public sealed class ModEntry : Mod
         return GetMemberValue(target, memberName) as string;
     }
 
-    private static void SetIntMember(
-        object target,
-        string memberName,
-        int value
-    )
-    {
-        Type type = target.GetType();
-
-        PropertyInfo? property = type.GetProperty(
-            memberName,
-            BindingFlags.Public | BindingFlags.Instance
-        );
-
-        if (property is not null &&
-            property.CanWrite &&
-            property.PropertyType == typeof(int))
-        {
-            property.SetValue(target, value);
-            return;
-        }
-
-        FieldInfo? field = type.GetField(
-            memberName,
-            BindingFlags.Public | BindingFlags.Instance
-        );
-
-        if (field is not null && field.FieldType == typeof(int))
-            field.SetValue(target, value);
-    }
-
     private static string NormalizeObjectId(string? itemId)
     {
         if (string.IsNullOrWhiteSpace(itemId))
@@ -447,9 +371,19 @@ public sealed class ModEntry : Mod
 
         itemId = itemId.Trim();
 
-        if (itemId.StartsWith("(O)", StringComparison.OrdinalIgnoreCase))
+        if (itemId.StartsWith(
+            "(O)",
+            StringComparison.OrdinalIgnoreCase
+        ))
+        {
             return itemId[3..];
+        }
 
         return itemId;
     }
+
+    private sealed record TriggerCountBackup(
+        MachineOutputTriggerRule Trigger,
+        int OriginalCount
+    );
 }
