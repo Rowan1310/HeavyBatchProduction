@@ -5,6 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <EnableHarmony>true</EnableHarmony>
+    <AssemblyName>HeavyBatchProduction</AssemblyName>
+    <RootNamespace>HeavyBatchProduction</RootNamespace>
     <GamePath Condition="'$(GamePath)' == ''">$(MSBuildThisFileDirectory)libs</GamePath>
   </PropertyGroup>
 
