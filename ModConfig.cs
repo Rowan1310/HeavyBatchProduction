@@ -1,5 +1,5 @@
 
-namespace HeavyBatchFurnace;
+namespace HeavyBatchProduction;
 
 public sealed class ModConfig
 {
