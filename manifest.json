@@ -1,10 +1,11 @@
+
 {
-  "Name": "Heavy Batch Furnace",
-  "Author": "YourName",
-  "Version": "1.0.0",
-  "Description": "Mengubah Heavy Furnace menjadi 100 ore tanpa coal untuk menghasilkan 20 bar dengan waktu proses yang bisa diatur.",
-  "UniqueID": "YourName.HeavyBatchFurnace",
-  "EntryDll": "HeavyBatchFurnace.dll",
+  "Name": "Heavy Batch Production",
+  "Author": "Rowan1310",
+  "Version": "1.1.0",
+  "Description": "Batch production untuk berbagai mesin Stardew Valley, termasuk Heavy Furnace tanpa coal.",
+  "UniqueID": "Rowan1310.HeavyBatchProduction",
+  "EntryDll": "HeavyBatchProduction.dll",
   "MinimumApiVersion": "4.0.0",
   "UpdateKeys": [],
   "Dependencies": [
