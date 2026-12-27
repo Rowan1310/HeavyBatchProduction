@@ -1,8 +1,6 @@
 
 using System;
-using System.Collections;
 using System.Collections.Generic;
-using System.Reflection;
 using HarmonyLib;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
@@ -10,18 +8,21 @@ using StardewValley;
 using StardewValley.GameData.Machines;
 using SObject = StardewValley.Object;
 
-namespace HeavyBatchFurnace;
+namespace HeavyBatchProduction;
 
 public sealed class ModEntry : Mod
 {
     private const string GmcmUniqueId = "spacechase0.GenericModConfigMenu";
+
     private const string HeavyFurnaceId = "(BC)HeavyFurnace";
     private const string HeavyFurnaceAlternateId = "HeavyFurnace";
+
     private const string CoalId = "382";
+    private const int BatchSize = 5;
     private const int OrePerBar = 5;
 
     private const string DynamicOutputMethod =
-        "HeavyBatchFurnace.ModEntry, HeavyBatchFurnace: GetHeavyBatchOutput";
+        "HeavyBatchProduction.ModEntry, HeavyBatchProduction: GetHeavyBatchOutput";
 
     private static readonly HashSet<string> MetalOreIds = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -32,7 +33,27 @@ public sealed class ModEntry : Mod
         "909"
     };
 
+    // Mesin yang menggunakan sistem batch umum.
+    // Recycling Machine dan Slime Egg-Press sengaja belum dimasukkan:
+    // keduanya memerlukan sistem antrean hasil acak.
+    private static readonly HashSet<string> BatchMachineIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "(BC)13",          // Furnace
+        "(BC)24",          // Mayonnaise Machine
+        "(BC)16",          // Cheese Press
+        "(BC)17",          // Loom
+        "(BC)19",          // Oil Maker
+        "(BC)12",          // Keg
+        "(BC)15",          // Preserves Jar
+        "(BC)FishSmoker",  // Fish Smoker
+        "(BC)Dehydrator",  // Dehydrator
+        "(BC)163"          // Cask
+    };
+
     private ModConfig Config = null!;
+
+    [ThreadStatic]
+    private static BatchContext? ActiveBatch;
 
     public override void Entry(IModHelper helper)
     {
@@ -41,23 +62,25 @@ public sealed class ModEntry : Mod
         helper.Events.Content.AssetRequested += OnAssetRequested;
         helper.Events.GameLoop.GameLaunched += OnGameLaunched;
 
-        var harmony = new Harmony(ModManifest.UniqueID);
-        var method = AccessTools.Method(
+        Harmony harmony = new Harmony(ModManifest.UniqueID);
+
+        var placeMethod = AccessTools.Method(
             typeof(SObject),
             nameof(SObject.PlaceInMachine)
         );
 
-        if (method is null)
+        if (placeMethod is null)
         {
             Monitor.Log(
-                "Object.PlaceInMachine tidak ditemukan. Batch dinamis tidak aktif.",
+                "Object.PlaceInMachine tidak ditemukan. Batch production tidak aktif.",
                 LogLevel.Error
             );
+
             return;
         }
 
         harmony.Patch(
-            method,
+            placeMethod,
             prefix: new HarmonyMethod(
                 typeof(ModEntry),
                 nameof(PlaceInMachinePrefix)
@@ -66,6 +89,34 @@ public sealed class ModEntry : Mod
                 typeof(ModEntry),
                 nameof(PlaceInMachineFinalizer)
             )
+        );
+
+        var outputMethod = AccessTools.Method(
+            typeof(MachineDataUtility),
+            nameof(MachineDataUtility.GetOutputItem)
+        );
+
+        if (outputMethod is null)
+        {
+            Monitor.Log(
+                "MachineDataUtility.GetOutputItem tidak ditemukan. Pengali output tidak aktif.",
+                LogLevel.Error
+            );
+
+            return;
+        }
+
+        harmony.Patch(
+            outputMethod,
+            postfix: new HarmonyMethod(
+                typeof(ModEntry),
+                nameof(GetOutputItemPostfix)
+            )
+        );
+
+        Monitor.Log(
+            "Heavy Batch Production berhasil dimuat.",
+            LogLevel.Info
         );
     }
 
@@ -91,8 +142,9 @@ public sealed class ModEntry : Mod
         gmcm.AddNumberOption(
             mod: ModManifest,
             getValue: () => (float)Config.ProcessingTimeMultiplier,
-            setValue: value => Config.ProcessingTimeMultiplier = Math.Round(value, 2),
-            name: () => "Heavy Furnace: Pengali Waktu",
+            setValue: value =>
+                Config.ProcessingTimeMultiplier = Math.Round(value, 2),
+            name: () => "Pengali Waktu Produksi",
             tooltip: () => "0.5 = setengah waktu normal; 1.0 = waktu normal.",
             min: 0.05f,
             max: 2.0f,
@@ -104,8 +156,8 @@ public sealed class ModEntry : Mod
             mod: ModManifest,
             getValue: () => Config.MinimumProcessingMinutes,
             setValue: value => Config.MinimumProcessingMinutes = value,
-            name: () => "Heavy Furnace: Menit Minimum",
-            tooltip: () => "Durasi minimum proses Heavy Furnace.",
+            name: () => "Menit Minimum Produksi",
+            tooltip: () => "Batas minimum durasi produksi dalam menit game.",
             min: 1,
             max: 240,
             interval: 5
@@ -121,6 +173,12 @@ public sealed class ModEntry : Mod
         {
             var machines = asset.AsDictionary<string, MachineData>().Data;
 
+            foreach (string machineId in BatchMachineIds)
+            {
+                if (machines.TryGetValue(machineId, out MachineData? machine))
+                    ApplyProcessingTime(machine);
+            }
+
             if (machines.TryGetValue(HeavyFurnaceId, out MachineData? heavyFurnace) ||
                 machines.TryGetValue(HeavyFurnaceAlternateId, out heavyFurnace))
             {
@@ -129,11 +187,8 @@ public sealed class ModEntry : Mod
         });
     }
 
-    private void ApplyHeavyFurnaceSettings(MachineData machine)
+    private void ApplyProcessingTime(MachineData machine)
     {
-        // Coal dihapus hanya dari Heavy Furnace.
-        RemoveCoalRequirement(machine);
-
         if (machine.OutputRules is null)
             return;
 
@@ -150,46 +205,60 @@ public sealed class ModEntry : Mod
 
         foreach (MachineOutputRule rule in machine.OutputRules)
         {
-            if (rule.MinutesUntilReady > 0)
-            {
-                int scaled = (int)Math.Round(
-                    rule.MinutesUntilReady * multiplier
-                );
+            if (rule.MinutesUntilReady <= 0)
+                continue;
 
-                rule.MinutesUntilReady = Math.Max(
-                    minimumMinutes,
-                    scaled
-                );
-            }
+            int scaled = (int)Math.Round(
+                rule.MinutesUntilReady * multiplier
+            );
 
+            rule.MinutesUntilReady = Math.Max(
+                minimumMinutes,
+                scaled
+            );
+        }
+    }
+
+    private void ApplyHeavyFurnaceSettings(MachineData machine)
+    {
+        // Heavy Furnace tetap tidak membutuhkan coal.
+        RemoveCoalRequirement(machine);
+
+        ApplyProcessingTime(machine);
+
+        if (machine.OutputRules is null)
+            return;
+
+        foreach (MachineOutputRule rule in machine.OutputRules)
+        {
             if (rule.OutputItem is null || !HasMetalOreTrigger(rule))
                 continue;
 
             foreach (MachineItemOutput output in rule.OutputItem)
             {
                 output.OutputMethod = DynamicOutputMethod;
-
-                // Jangan timpa stack yang dihitung oleh OutputMethod.
                 output.MinStack = -1;
                 output.MaxStack = -1;
             }
         }
     }
 
-    // Signature disesuaikan dengan callback output mesin Stardew Valley.
+    // Callback sesuai signature MachineOutputDelegate Stardew Valley 1.6.
     public static Item GetHeavyBatchOutput(
         SObject machine,
         Item inputItem,
         bool probe,
         MachineItemOutput outputData,
-        Farmer player,
-        ref int? overrideMinutesUntilReady
+        out int? overrideMinutesUntilReady
     )
     {
         overrideMinutesUntilReady = null;
 
-        if (inputItem is null || outputData?.ItemId is null)
+        if (inputItem is null ||
+            outputData?.ItemId is null)
+        {
             return null!;
+        }
 
         int bars = inputItem.Stack / OrePerBar;
 
@@ -207,75 +276,172 @@ public sealed class ModEntry : Mod
         SObject __instance,
         MachineData machineData,
         Item inputItem,
-        out List<TriggerCountBackup>? __state
+        Farmer who,
+        out PatchState? __state
     )
     {
         __state = null;
 
-        if (!IsHeavyFurnace(__instance) ||
-            machineData?.OutputRules is null ||
-            inputItem is null)
+        if (machineData?.OutputRules is null || inputItem is null)
+            return;
+
+        bool isHeavyFurnace = IsHeavyFurnace(__instance);
+
+        if (isHeavyFurnace)
+        {
+            if (!MetalOreIds.Contains(NormalizeObjectId(inputItem.ItemId)))
+                return;
+        }
+        else if (!BatchMachineIds.Contains(__instance.QualifiedItemId))
         {
             return;
         }
 
-        string inputId = NormalizeObjectId(inputItem.ItemId);
+        GameLocation location = __instance.Location;
 
-        if (!MetalOreIds.Contains(inputId))
-            return;
+        Farmer player = who ?? Game1.MasterPlayer;
 
-        // 103 ore = 100 diproses.
-        // 6 ore = 5 diproses.
-        // 4 ore = tidak memenuhi syarat.
-        int acceptedBatch = Math.Max(
-            OrePerBar,
-            inputItem.Stack / OrePerBar * OrePerBar
+        bool foundRule = MachineDataUtility.TryGetMachineOutputRule(
+            __instance,
+            machineData,
+            MachineOutputTrigger.ItemPlacedInMachine,
+            inputItem,
+            player,
+            location,
+            out _,
+            out MachineOutputTriggerRule? triggerRule,
+            out _,
+            out MachineOutputTriggerRule? triggerIgnoringCount
         );
 
-        var backups = new List<TriggerCountBackup>();
+        triggerRule ??= triggerIgnoringCount;
 
-        foreach (MachineOutputRule rule in machineData.OutputRules)
+        if (triggerRule is null)
+            return;
+
+        int originalRequiredCount = Math.Max(
+            1,
+            triggerRule.RequiredCount
+        );
+
+        int batchUnit = LeastCommonMultiple(
+            BatchSize,
+            originalRequiredCount
+        );
+
+        PatchState state = new(ActiveBatch);
+
+        state.TriggerBackup = new TriggerBackup(
+            triggerRule,
+            triggerRule.RequiredCount
+        );
+
+        __state = state;
+
+        // Tidak cukup untuk satu batch:
+        // naikkan RequiredCount supaya game menolak input yang kurang.
+        if (inputItem.Stack < batchUnit)
         {
-            if (rule.Triggers is null)
-                continue;
+            triggerRule.RequiredCount = batchUnit;
+            return;
+        }
 
-            foreach (MachineOutputTriggerRule trigger in rule.Triggers)
+        int acceptedBatch = inputItem.Stack / batchUnit * batchUnit;
+
+        if (acceptedBatch < batchUnit)
+        {
+            triggerRule.RequiredCount = batchUnit;
+            return;
+        }
+
+        triggerRule.RequiredCount = acceptedBatch;
+
+        int multiplier = acceptedBatch / originalRequiredCount;
+
+        if (isHeavyFurnace)
+        {
+            // Heavy Furnace menghitung jumlah bar sendiri:
+            // input stack / 5.
+            state.OutputMultiplier = 1;
+            state.IsHeavyFurnace = true;
+            return;
+        }
+
+        state.OutputMultiplier = multiplier;
+        state.IsHeavyFurnace = false;
+
+        // Bahan tambahan seperti coal ikut dikalikan.
+        if (machineData.AdditionalConsumedItems is not null)
+        {
+            foreach (MachineItemAdditionalConsumedItems additional in
+                     machineData.AdditionalConsumedItems)
             {
-                if (trigger is null ||
-                    !MetalOreIds.Contains(
-                        NormalizeObjectId(trigger.RequiredItemId)
-                    ))
-                {
-                    continue;
-                }
-
-                backups.Add(
-                    new TriggerCountBackup(
-                        trigger,
-                        trigger.RequiredCount
+                state.AdditionalBackups.Add(
+                    new AdditionalBackup(
+                        additional,
+                        additional.RequiredCount
                     )
                 );
 
-                trigger.RequiredCount = acceptedBatch;
+                additional.RequiredCount = checked(
+                    additional.RequiredCount * multiplier
+                );
             }
         }
 
-        if (backups.Count > 0)
-            __state = backups;
+        ActiveBatch = new BatchContext(
+            multiplier,
+            isHeavyFurnace
+        );
+    }
+
+    private static void GetOutputItemPostfix(
+        ref Item __result,
+        MachineItemOutput outputData,
+        bool probe
+    )
+    {
+        if (probe ||
+            __result is null ||
+            ActiveBatch is null ||
+            ActiveBatch.IsHeavyFurnace)
+        {
+            return;
+        }
+
+        int multiplier = ActiveBatch.OutputMultiplier;
+
+        if (multiplier <= 1)
+            return;
+
+        long scaledStack = (long)__result.Stack * multiplier;
+
+        __result.Stack = (int)Math.Min(
+            int.MaxValue,
+            scaledStack
+        );
     }
 
     private static Exception? PlaceInMachineFinalizer(
-        List<TriggerCountBackup>? __state,
+        PatchState? __state,
         Exception? __exception
     )
     {
-        if (__state is not null)
+        if (__state is null)
+            return __exception;
+
+        if (__state.TriggerBackup is not null)
         {
-            foreach (TriggerCountBackup backup in __state)
-            {
-                backup.Trigger.RequiredCount = backup.OriginalCount;
-            }
+            __state.TriggerBackup.Trigger.RequiredCount =
+                __state.TriggerBackup.OriginalCount;
         }
+
+        foreach (AdditionalBackup backup in __state.AdditionalBackups)
+        {
+            backup.Item.RequiredCount = backup.OriginalCount;
+        }
+
+        ActiveBatch = __state.PreviousBatch;
 
         return __exception;
     }
@@ -313,57 +479,34 @@ public sealed class ModEntry : Mod
 
     private static void RemoveCoalRequirement(MachineData machine)
     {
-        object? additionalItems = GetMemberValue(
-            machine,
-            "AdditionalConsumedItems"
-        );
-
-        if (additionalItems is not IList list)
+        if (machine.AdditionalConsumedItems is null)
             return;
 
-        for (int i = list.Count - 1; i >= 0; i--)
+        for (int i = machine.AdditionalConsumedItems.Count - 1; i >= 0; i--)
         {
-            object? item = list[i];
+            MachineItemAdditionalConsumedItems item =
+                machine.AdditionalConsumedItems[i];
 
-            if (item is null)
-                continue;
-
-            string? itemId = GetStringMember(item, "ItemId");
-
-            if (NormalizeObjectId(itemId) == CoalId)
-                list.RemoveAt(i);
+            if (NormalizeObjectId(item.ItemId) == CoalId)
+                machine.AdditionalConsumedItems.RemoveAt(i);
         }
     }
 
-    private static object? GetMemberValue(
-        object target,
-        string memberName
-    )
+    private static int LeastCommonMultiple(int a, int b)
     {
-        Type type = target.GetType();
-
-        PropertyInfo? property = type.GetProperty(
-            memberName,
-            BindingFlags.Public | BindingFlags.Instance
-        );
-
-        if (property is not null)
-            return property.GetValue(target);
-
-        FieldInfo? field = type.GetField(
-            memberName,
-            BindingFlags.Public | BindingFlags.Instance
-        );
-
-        return field?.GetValue(target);
+        return checked(a / GreatestCommonDivisor(a, b) * b);
     }
 
-    private static string? GetStringMember(
-        object target,
-        string memberName
-    )
+    private static int GreatestCommonDivisor(int a, int b)
     {
-        return GetMemberValue(target, memberName) as string;
+        while (b != 0)
+        {
+            int remainder = a % b;
+            a = b;
+            b = remainder;
+        }
+
+        return Math.Abs(a);
     }
 
     private static string NormalizeObjectId(string? itemId)
@@ -384,8 +527,36 @@ public sealed class ModEntry : Mod
         return itemId;
     }
 
-    private sealed record TriggerCountBackup(
+    private sealed class PatchState
+    {
+        public BatchContext? PreviousBatch { get; }
+
+        public TriggerBackup? TriggerBackup { get; set; }
+
+        public List<AdditionalBackup> AdditionalBackups { get; } = new();
+
+        public int OutputMultiplier { get; set; } = 1;
+
+        public bool IsHeavyFurnace { get; set; }
+
+        public PatchState(BatchContext? previousBatch)
+        {
+            PreviousBatch = previousBatch;
+        }
+    }
+
+    private sealed record BatchContext(
+        int OutputMultiplier,
+        bool IsHeavyFurnace
+    );
+
+    private sealed record TriggerBackup(
         MachineOutputTriggerRule Trigger,
+        int OriginalCount
+    );
+
+    private sealed record AdditionalBackup(
+        MachineItemAdditionalConsumedItems Item,
         int OriginalCount
     );
 }
