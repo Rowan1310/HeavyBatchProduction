@@ -243,12 +243,14 @@ public sealed class ModEntry : Mod
         }
     }
 
-    // Callback sesuai signature MachineOutputDelegate Stardew Valley 1.6.
+    // Callback output dinamis untuk Heavy Furnace.
+    // Parameter Farmer player diperlukan oleh signature callback mesin.
     public static Item GetHeavyBatchOutput(
         SObject machine,
         Item inputItem,
         bool probe,
         MachineItemOutput outputData,
+        Farmer player,
         out int? overrideMinutesUntilReady
     )
     {
